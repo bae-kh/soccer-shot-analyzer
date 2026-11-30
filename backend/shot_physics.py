@@ -83,7 +83,10 @@ def select_flight(trajectory, fps, width, height):
     anchor_diameter = (_diameter(trajectory[0]) if trajectory[0].get('ball_bbox')
                        else (_diameter(candidates[0]) if candidates else 10))
     onset = _flight_onset(candidates, np.array(anchor, dtype=float), anchor_diameter, fps) if candidates else None
-    window_end = (start if onset is None else onset) + math.floor(fps*.45 + 1e-9)
+    window_frames = math.floor(fps * .45 + 1e-9)
+    if onset is not None and onset > start + window_frames:
+        onset = None
+    window_end = (start if onset is None else onset) + window_frames
     selected, directions, last = [], [], None
     reason = 'TRACKING_ENDED' if onset is not None else 'NO_CONFIRMED_FLIGHT'
     stop_frame = None
@@ -107,7 +110,7 @@ def select_flight(trajectory, fps, width, height):
         if last is not None:
             dt = (row['frame_number'] - last['frame_number']) / fps
             displacement = center - np.array(last['raw_center'])
-            # shortcut: near-identical boxes proxy repeated samples until source frame timing is available.
+            # Reject repeated samples until source frame timing is available.
             if np.linalg.norm(displacement) <= 1 and abs(math.log(_diameter(row)/_diameter(last))) <= .03:
                 excluded.append({'frame_number': row['frame_number'], 'reason': 'NEAR_DUPLICATE_OBSERVATION'})
                 continue

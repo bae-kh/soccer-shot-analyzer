@@ -121,7 +121,8 @@ def _usable(row, width, height):
             and (size is None or size.get('usable') is True))
 
 
-def assess_physical_goal(trajectory, metadata, camera, summary, motion, config=None):
+def assess_physical_goal(trajectory, metadata, camera, summary, motion, config=None, *,
+                         assess_evidence_motion=None, require_evidence_motion=False):
     result = {'status': 'UNDETERMINED', 'reason': 'GOAL_PLANE_REQUIRED', 'events': [],
               'method': 'observed_sphere_depth_and_measured_goal_plane',
               'accuracy_validated': False, 'predictions_used': False,
@@ -141,8 +142,12 @@ def assess_physical_goal(trajectory, metadata, camera, summary, motion, config=N
     if not camera.calibrated or calibration.get('problems') or not (
             calibration.get('same_camera_settings') and calibration.get('uncropped')):
         return held('GOAL_CALIBRATION_REQUIRED')
-    if motion.get('status') != 'FIXED_CANDIDATE':
-        return held('CAMERA_MOVING' if motion.get('status') == 'MOVING' else 'CAMERA_MOTION_UNVERIFIED')
+    motion_status = motion.get('status')
+    camera_issue = 'CAMERA_MOVING' if motion_status == 'MOVING' else 'CAMERA_MOTION_UNVERIFIED'
+    needs_motion_check = motion_status != 'FIXED_CANDIDATE'
+    check_motion = needs_motion_check or require_evidence_motion
+    if check_motion and assess_evidence_motion is None:
+        return held(camera_issue)
     width, height = metadata['width'], metadata['height']
     corners = np.asarray(config['corners_px'], dtype=float)
     if (config['reference_frame'] >= metadata['frame_count'] or np.any(corners < 0)
@@ -174,6 +179,7 @@ def assess_physical_goal(trajectory, metadata, camera, summary, motion, config=N
     previous, chain = None, []
     eligible = 0
     uncertain_crossing = False
+    rejected_motion = None
     for row in trajectory:
         if not _usable(row, width, height):
             previous, chain = None, []
@@ -228,6 +234,16 @@ def assess_physical_goal(trajectory, metadata, camera, summary, motion, config=N
                                           or all(p[0]-margin > w for p in slab)
                                           or all(p[1]+margin < 0 for p in slab))
                 if crossing is not None and (inside or outside):
+                    if check_motion:
+                        evidence = [chain[0][0], chain[len(chain) // 2][0], row['frame_number']]
+                        evidence_motion = assess_evidence_motion(evidence)
+                        if evidence_motion['status'] != 'FIXED_CANDIDATE':
+                            rejected_motion = evidence_motion.get('reason') or (
+                                'CAMERA_MOVING' if evidence_motion['status'] == 'MOVING' else 'CAMERA_MOTION_UNVERIFIED')
+                            previous, chain = (row['frame_number'], local, sensitivity), []
+                            continue
+                        result.update(camera_motion_scope='crossing_evidence', camera_motion=evidence_motion,
+                                      full_track_camera_motion_status=motion_status)
                     result['events'].append({'before_frame': chain[0][0], 'behind_frame': row['frame_number'],
                         'continuity_frames': [p[0] for p in chain],
                         'crossing_position_m': crossing.tolist(),
@@ -240,6 +256,10 @@ def assess_physical_goal(trajectory, metadata, camera, summary, motion, config=N
         previous = (row['frame_number'], local, sensitivity)
     result['eligible_observations'] = eligible
     if not result['events']:
+        if rejected_motion:
+            return held(rejected_motion)
+        if needs_motion_check:
+            return held(camera_issue)
         result['reason'] = 'GOAL_BOUNDARY_OR_DEPTH_UNCERTAIN' if uncertain_crossing else 'FULL_BALL_CROSSING_NOT_OBSERVED'
     return result
 

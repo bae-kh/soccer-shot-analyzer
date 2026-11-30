@@ -164,10 +164,11 @@ def _background_pair(left, right, shape):
     return result
 
 
-def assess_camera_motion(video_path, start_frame, end_frame):
+def assess_camera_motion(video_path, start_frame, end_frame, *, evidence_frames=()):
     """Assess sampled background changes, including cumulative start-to-end drift."""
     cap = cv2.VideoCapture(str(video_path))
-    numbers = sorted(set([int(start_frame), int((start_frame + end_frame) / 2), int(end_frame)]))
+    numbers = sorted({int(start_frame), int((start_frame + end_frame) / 2),
+                      int(end_frame), *evidence_frames})
     frames = {}
     try:
         for frame_number in numbers:
@@ -183,8 +184,7 @@ def assess_camera_motion(video_path, start_frame, end_frame):
         cap.release()
     features = {n: _background_features(gray) for n, gray in frames.items()}
     pairs = list(zip(numbers, numbers[1:]))
-    if len(numbers) > 2:
-        pairs.append((numbers[0], numbers[-1]))
+    pairs.extend((numbers[0], number) for number in numbers[2:])
     metrics, rejected = [], []
     for a, b in pairs:
         if a not in frames or b not in frames or frames[a].shape != frames[b].shape:

@@ -28,6 +28,25 @@ export function withResultImages(data, baseUrl = 'http://localhost:8000') {
     return { ...data, image_url: imageUrl(data.trajectory_image), goal_entry_image_url: imageUrl(data.goal_entry_image) }
 }
 
+export function goalVerdictPresentation(verdict) {
+    if (verdict?.status === 'GOAL' && verdict.basis === 'USER_REVIEW') {
+        return {
+            title: '골인 판정',
+            crossingLabel: '골라인 통과 여부 · 확정',
+            evidenceLabel: '골대 진입 분석 이미지 보기',
+        }
+    }
+    if (verdict?.status === 'GOAL' && verdict.basis === 'VIDEO_NET_AND_BALL_EVIDENCE') {
+        return {
+            title: '골인 · 영상 판정',
+            description: '공 근처의 골망이 움직였고, 이후에도 공이 영상의 골대 영역 안에서 이어서 관측됐습니다.',
+            crossingLabel: '실제 골라인 계측 · 미확정',
+            evidenceLabel: '골망 근거 이미지 보기',
+        }
+    }
+    return null
+}
+
 export function physicalGoalPresentation(assessment) {
     if (assessment?.status === 'ESTIMATED_GOAL') return {
         title: '골라인 통과 추정',

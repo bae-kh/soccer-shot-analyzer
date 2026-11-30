@@ -8,11 +8,17 @@ from ball_size_quality import BallSizeInspector
 from goal_geometry import assemble_goal
 from camera_geometry import load_camera, assess_camera_motion
 from shot_physics import estimate_shot
-from capture_context import build_context, DEFAULT_AUTOMATIC_OPTIONS
-from trajectory_render import result_image, goal_entry_image
+from flight_recovery import recover_speed
+from fixed_goal_setup import (PENALTY_DISTANCE_M, REJECTION_MESSAGES, fixed_setup_matches_frames,
+                              settled_at_start, verify_fixed_setup)
+from capture_context import build_context, DEFAULT_AUTOMATIC_OPTIONS, validate_options
+from trajectory_render import goal_entry_image, observation_image, representative_image
 from goal_entry import assess_goal_entry, goal_camera_interval
+from goal_recovery import recover_goal_entry
+from goal_review import is_user_confirmed_goal
+from goal_visual_evidence import assess_goal_visual_evidence
 from goal_measurement import assess_physical_goal, score_shot, score_week9
-from automatic_analysis import predict_goal, automatic_comment, score_video
+from automatic_analysis import predict_goal, automatic_comment, resolve_goal_verdict, score_video
 
 
 def _goal_outputs(goal_entry, physical, physics, context):
@@ -129,8 +135,8 @@ class ProShootingAnalyzer:
         self.calibrated_from_json = self.camera.calibrated
         print(f"[V3 Geometry] Camera: {self.camera.source}; warnings={self.camera.warnings}")
 
-    def extract_balls(self, frame):
-        result = self.model(frame, imgsz=640, verbose=False, conf=0.04)[0]
+    def extract_balls(self, frame, imgsz=640, confidence=0.04):
+        result = self.model(frame, imgsz=imgsz, verbose=False, conf=confidence)[0]
         return [{"bbox": box.xywh[0].cpu().tolist(), "confidence": float(box.conf[0])}
                 for box in result.boxes if int(box.cls[0]) == 32]
 
@@ -144,13 +150,25 @@ class ProShootingAnalyzer:
         x2, y2 = min(tracker.width, x1 + side), min(tracker.height, y1 + side)
         if x2 - x1 < 32 or y2 - y1 < 32:
             return []
-        result = self.model(frame[y1:y2, x1:x2], imgsz=640, verbose=False, conf=0.1)[0]
+        return self.crop_balls(frame, x1, y1, x2, y2, 640, 0.1, "roi")
+
+    def crop_balls(self, frame, x1, y1, x2, y2, imgsz, confidence, detector):
         detections = []
-        for box in result.boxes:
-            if int(box.cls[0]) == 32:
-                u, v, w, h = box.xywh[0].cpu().tolist()
-                detections.append({"bbox": [u + x1, v + y1, w, h], "confidence": float(box.conf[0]), "detector": "roi"})
+        for detection in self.extract_balls(frame[y1:y2, x1:x2], imgsz, confidence):
+            u, v, w, h = detection['bbox']
+            detections.append({**detection, "bbox": [u + x1, v + y1, w, h], "detector": detector})
         return detections
+
+    def detect_ball_crops(self, frame, center):
+        height, width = frame.shape[:2]
+        detections = []
+        for side, input_size in ((640, 640), (960, 640), (640, 320)):
+            crop_width, crop_height = min(side, width), min(side, height)
+            x = min(max(0, int(center[0] - crop_width / 2)), width - crop_width)
+            y = min(max(0, int(center[1] - crop_height / 2)), height - crop_height)
+            detections.extend(self.crop_balls(frame, x, y, x + crop_width, y + crop_height,
+                                               input_size, 0.12, 'roi'))
+        return sorted(detections, key=lambda detection: -detection['confidence'])
 
     def draw_tracking(self, frame, tracker, record):
         image = frame.copy()
@@ -175,8 +193,13 @@ class ProShootingAnalyzer:
         return image
 
     def run(self, video_path, output_path, capture_options=None):
-        if not capture_options:
-            capture_options = dict(DEFAULT_AUTOMATIC_OPTIONS)
+        capture_options = validate_options(capture_options or DEFAULT_AUTOMATIC_OPTIONS)
+        setup_id = capture_options.pop('fixed_goal_setup_id', None)
+        capture_options = capture_options or dict(DEFAULT_AUTOMATIC_OPTIONS)
+        manual_geometry = capture_options.get('intrinsics_profile_id') or capture_options.get('goal_plane')
+        if not setup_id and not manual_geometry:
+            setup_id = os.environ.get('SOCCER_FIXED_GOAL_SETUP') or None
+        fixed_setup = None
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             cap.release()
@@ -213,22 +236,27 @@ class ProShootingAnalyzer:
         initial = select_initial_ball(preview, width, height)
         if initial is None:
             cap.release()
+            if setup_id:
+                measurement_context['fixed_goal_setup'] = {'id': setup_id, 'status': 'REJECTED',
+                                                           'reason': 'SETUP_START_UNVERIFIED',
+                                                           'penalty_distance_m': PENALTY_DISTANCE_M}
             physics = estimate_shot([], metadata, self.camera)
             physics['failure_reason'] = 'BALL_NOT_FOUND'
             fallback = first_preview_image if first_preview_image is not None else np.zeros((height, width, 3), dtype=np.uint8)
-            if not cv2.imwrite(out_path, result_image(fallback, [], physics, self.goal_area)):
+            if not cv2.imwrite(out_path, representative_image(fallback, [], self.goal_area)):
                 raise RuntimeError('Could not save failure image')
             summary = {"kick_detected": False, "observed_points": 0, "tracking_status": "INSUFFICIENT"}
             goal_entry = assess_goal_entry([], self.goal_area, metadata, summary)
             physical_goal = assess_physical_goal([], metadata, self.camera, summary, {},
                                                 measurement_context['options'].get('goal_plane'))
             prediction, score_evaluation = _goal_outputs(goal_entry, physical_goal, physics, measurement_context)
+            verdict = resolve_goal_verdict(physical_goal, goal_entry)
             return {"score": score_evaluation['value'], "speed": None, "comment": "공을 찾지 못했습니다.",
                     "score_status": score_evaluation['status'],
                     "trajectory_image": os.path.basename(out_path), "trajectory": [],
                     "video_metadata": metadata, "goal_area": self.goal_area,
                     "tracking_summary": summary, "goal_entry": goal_entry,
-                    "physical_goal": physical_goal, "goal_prediction": prediction,
+                    "physical_goal": physical_goal, "goal_prediction": prediction, "goal_verdict": verdict,
                     "analysis_mode": measurement_context['analysis_mode'], "score_evaluation": score_evaluation,
                     **physics}
         print(f"[V3 Tracking] Initial ball: {initial['bbox'][:2]}")
@@ -237,6 +265,21 @@ class ProShootingAnalyzer:
         if not readable_seed:
             cap.release()
             raise RuntimeError('Could not read initial ball appearance frame')
+        if setup_id:
+            try:
+                settled_ball = initial if settled_at_start(initial, preview) else None
+                fixed_setup, setup_status = verify_fixed_setup(setup_id, seed_frame, settled_ball)
+                if fixed_setup:
+                    fixed_options = {**capture_options, 'intrinsics_profile_id': fixed_setup['camera_profile_id'],
+                                     'same_camera_settings': True, 'uncropped': True,
+                                     'goal_plane': fixed_setup['goal_plane']}
+                    self.camera, measurement_context = build_context(video_path, width, height, fps,
+                                                                     fps != reported_fps, fixed_options)
+                measurement_context['fixed_goal_setup'] = setup_status
+                metadata['measurement_context'] = measurement_context
+            except Exception:
+                cap.release()
+                raise
         tracker = BallTracker(initial, width, height, fps, initial_frame=seed_frame)
         size_inspector = BallSizeInspector(seed_frame, initial['bbox'])
         csrt = HybridTracker()
@@ -294,10 +337,11 @@ class ProShootingAnalyzer:
         physical_fps = measurement_context['timing']['effective_capture_fps']
         motion_end = min(len(tracker.records) - 1, motion_start + round((physical_fps or fps) * .45))
         def assess_speed_motion(segment):
-            end = segment['end_frame']
-            return assess_camera_motion(video_path, motion_start, max(motion_end, end) if end is not None else motion_end)
+            return assess_camera_motion(video_path, motion_start, max(motion_end, segment['end_frame'] or motion_end))
 
         physics = estimate_shot(trajectory, metadata, self.camera, assess_motion=assess_speed_motion)
+        physics = recover_speed(video_path, trajectory, metadata, self.camera, physics, assess_speed_motion,
+                                initial, seed_frame, size_inspector, self.detect_ball_crops)
         summary['flight_observations'] = physics['flight_segment'].get('point_count', 0)
         # The goal rectangle was detected near the start, so the early speed
         # window's camera check is insufficient for a later region entry.
@@ -308,24 +352,53 @@ class ProShootingAnalyzer:
             goal_motion_end = max(goal_motion_end, goal_plane['reference_frame'])
         goal_motion = assess_camera_motion(video_path, goal_motion_start, goal_motion_end)
         goal_motion['frame_interval'] = [goal_motion_start, goal_motion_end]
-        goal_entry = assess_goal_entry(trajectory, self.goal_area, metadata, summary, goal_motion)
-        physical_goal = assess_physical_goal(trajectory, metadata, self.camera, summary, goal_motion, goal_plane)
+
+        def check_goal_evidence(reference, frames):
+            samples = [reference, motion_start, *frames]
+            start, end = min(samples), max(samples)
+            motion = assess_camera_motion(video_path, start, end, evidence_frames=samples)
+            return {**motion, 'frame_interval': [start, end]}
+
+        def check_crossing_evidence(frames):
+            motion = check_goal_evidence(goal_plane['reference_frame'], frames)
+            if (fixed_setup and motion['status'] == 'FIXED_CANDIDATE'
+                    and not fixed_setup_matches_frames(video_path, fixed_setup, frames)):
+                return {**motion, 'status': 'UNVERIFIED', 'reason': 'SETUP_VIEW_MISMATCH'}
+            return motion
+
+        goal_entry = assess_goal_entry(
+            trajectory, self.goal_area, metadata, summary, goal_motion,
+            assess_evidence_motion=lambda frames: check_goal_evidence(self.goal_area['frame_number'], frames))
+        goal_entry = recover_goal_entry(video_path, trajectory, self.goal_area, metadata, summary, goal_entry,
+                                        seed_frame, initial['bbox'], self.detect_ball_crops)
+        physical_goal = assess_physical_goal(
+            trajectory, metadata, self.camera, summary, goal_motion, goal_plane,
+            assess_evidence_motion=check_crossing_evidence, require_evidence_motion=fixed_setup is not None)
+        if physical_goal['status'] == 'UNDETERMINED':
+            goal_entry['visual_evidence'] = assess_goal_visual_evidence(
+                video_path, trajectory, goal_entry, metadata,
+                lambda frames: check_goal_evidence(self.goal_area['frame_number'], frames))
         prediction, score_evaluation = _goal_outputs(goal_entry, physical_goal, physics, measurement_context)
+        reviewed = physical_goal['status'] == 'UNDETERMINED' and is_user_confirmed_goal(video_path)
+        verdict = resolve_goal_verdict(physical_goal, goal_entry, user_confirmed=reviewed)
         print(f"[V3 Geometry] Measurement: {physics['measurement_status']}; reason={physics['failure_reason']}; speed={physics['speed']}")
         print(f"[V3 Geometry] Flight window has {summary['flight_observations']} trusted YOLO points")
         # A result image is still saved when metric estimation is unavailable.
         if first_track_frame is None:
             first_track_frame = first_preview_image
+        rendered = representative_image(first_track_frame, trajectory, self.goal_area, goal_entry, physical_goal, fps=fps)
+        if not cv2.imwrite(out_path, rendered):
+            raise RuntimeError('Could not save result image')
         observed_path = os.path.splitext(out_path)[0] + "_observed.jpg"
-        for target, only_observations in [(out_path, False), (observed_path, True)]:
-            rendered = result_image(first_track_frame, trajectory, physics, self.goal_area, only_observations)
-            if not cv2.imwrite(target, rendered):
-                raise RuntimeError("Could not save result image")
+        if not cv2.imwrite(observed_path, observation_image(first_track_frame, trajectory, physics, self.goal_area)):
+            raise RuntimeError('Could not save observation image')
         goal_image_path = os.path.splitext(out_path)[0] + '_goal_entry.jpg'
         evidence_frame = (goal_entry['events'][0]['confirmation_frame'] if goal_entry['events'] else
                           next((r['frame_number'] for r in reversed(trajectory) if r['observed']), motion_start))
         if physical_goal['events']:
             evidence_frame = physical_goal['events'][0]['behind_frame']
+        elif goal_entry.get('visual_evidence', {}).get('evidence'):
+            evidence_frame = goal_entry['visual_evidence']['evidence'][-1]['after_frame']
         evidence_cap = cv2.VideoCapture(video_path)
         try:
             evidence_cap.set(cv2.CAP_PROP_POS_FRAMES, evidence_frame)
@@ -342,7 +415,7 @@ class ProShootingAnalyzer:
             json.dump({"video_metadata": metadata, "goal_area": self.goal_area, "tracking_summary": summary,
                        "initial_detection": initial, "frames": tracker.records, "trajectory": trajectory,
                        "physics": physics, "goal_entry": goal_entry,
-                       "physical_goal": physical_goal, "goal_prediction": prediction,
+                       "physical_goal": physical_goal, "goal_prediction": prediction, "goal_verdict": verdict,
                        "analysis_mode": measurement_context['analysis_mode'], "score_evaluation": score_evaluation}, stream, ensure_ascii=False, indent=2, allow_nan=False)
         if physics['measurement_status'] == 'ESTIMATED':
             comment = "초기 비행 구간의 속도 추정입니다. 실측 정확도는 검증하지 않았습니다."
@@ -353,7 +426,11 @@ class ProShootingAnalyzer:
         if score_evaluation['status'] == 'PROVISIONAL':
             comment = score_evaluation['comment']
         if prediction:
-            comment = automatic_comment(prediction, physics, score_evaluation)
+            comment = automatic_comment(prediction, physics, score_evaluation, goal_entry, verdict=verdict)
+        if setup_id:
+            reason = (physical_goal['reason'] if fixed_setup else measurement_context['fixed_goal_setup']['reason'])
+            if reason in REJECTION_MESSAGES:
+                comment = REJECTION_MESSAGES[reason] + ' ' + comment
         if self.callback:
             self.callback(100)
         return {"score": score_evaluation['value'], "score_status": score_evaluation['status'], "comment": comment,
@@ -361,7 +438,7 @@ class ProShootingAnalyzer:
                 "trajectory": trajectory, "video_metadata": metadata, "goal_area": self.goal_area,
                 "tracking_summary": summary, "tracking_video": os.path.basename(debug_path),
                 "tracking_data": os.path.basename(track_path), "goal_entry": goal_entry,
-                "physical_goal": physical_goal, "goal_prediction": prediction,
+                "physical_goal": physical_goal, "goal_prediction": prediction, "goal_verdict": verdict,
                 "analysis_mode": measurement_context['analysis_mode'], "score_evaluation": score_evaluation,
                 "goal_entry_image": os.path.basename(goal_image_path), **physics}
 

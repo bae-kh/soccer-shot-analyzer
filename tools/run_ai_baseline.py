@@ -195,7 +195,12 @@ def main():
         "started_at_utc": datetime.now(timezone.utc).isoformat(), "working_directory": str(ROOT),
         "input_directory": str(input_dir), "video_count": len(videos), "timeout_sec": args.timeout,
         "environment": environment, "analyzer": fingerprint(ROOT / "backend" / "analyze_shot.py"),
-        "tracking_modules": [fingerprint(ROOT / 'backend' / name) for name in ['ball_tracking.py', 'ball_observation.py', 'ball_size_quality.py', 'goal_geometry.py', 'goal_entry.py', 'goal_measurement.py', 'automatic_analysis.py', 'camera_geometry.py', 'capture_context.py', 'shot_physics.py', 'trajectory_render.py', 'calibrate.py'] if (ROOT / 'backend' / name).is_file()],
+        "tracking_modules": [fingerprint(ROOT / 'backend' / name) for name in [
+            'ball_tracking.py', 'ball_observation.py', 'ball_size_quality.py', 'goal_geometry.py',
+            'goal_entry.py', 'goal_recovery.py', 'goal_measurement.py', 'goal_visual_evidence.py', 'fixed_goal_setup.py',
+            'automatic_analysis.py', 'camera_geometry.py',
+            'capture_context.py', 'shot_physics.py', 'flight_recovery.py', 'trajectory_render.py', 'calibrate.py'
+        ] if (ROOT / 'backend' / name).is_file()],
         "capture_conditions": fingerprint(ROOT / 'docs/video_capture_conditions.json'),
         "camera_profiles": [fingerprint(p) for p in sorted((ROOT / 'backend/camera_profiles').glob('*.json'))],
         "models": [fingerprint(ROOT / "backend" / name) for name in MODEL_NAMES],

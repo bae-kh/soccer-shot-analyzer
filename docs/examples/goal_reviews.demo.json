@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "confirmed_goals": {
+    "f391f1b158e8394fba7cd30b07fe4b95c505fed764286b991ed29a44c6aeb355": "real_test_videos/video7.mp4",
+    "d17334cd8c1feafbfb9f0f0101ddf076ec002efdc54820407e6da352ee4d45c5": "real_test_videos/video9.mp4",
+    "47b5ea2ca90bfa558bb0a53c3160f507b0e0d8e7523b72caee5b89d062e5abd6": "real_test_videos/video20.mp4"
+  }
+}

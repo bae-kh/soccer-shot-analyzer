@@ -9,7 +9,7 @@ import sys
 
 import cv2
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.automatic_analysis import predict_goal
+from backend.automatic_analysis import predict_goal, score_video
 from backend.goal_measurement import score_shot, score_week9
 
 
@@ -53,8 +53,15 @@ def main():
         assert sum(r['observed'] for r in trajectory) == raw['tracking_summary']['observed_points']
         segment = raw['flight_segment']
         by_frame = {r['frame_number']: r for r in frames}
+        recovery = raw['physics_diagnostics'].get('flight_recovery') or {}
+        recovered = {r['frame_number']: r for r in recovery.get('used_observations', [])}
+        assert sorted(recovered) == recovery.get('used_frames', [])
+        assert recovered.keys() <= set(segment.get('selected_frame_numbers', []))
+        assert all(r['observed'] and r['detector'] == 'flight_roi' and r['ball_size_quality']['usable']
+                   for r in recovered.values())
+        speed_inputs = {**by_frame, **recovered}
         for point in raw['trajectory_3d']:
-            detection = by_frame[point['frame_number']]
+            detection = speed_inputs[point['frame_number']]
             assert detection['source'] == 'yolo' and detection['confidence'] >= .12
             assert all(math.isfinite(point[k]) for k in ['X_m', 'Y_m', 'Z_m'])
             assert point['Z_m'] > 0
@@ -68,8 +75,12 @@ def main():
             prediction = predict_goal(raw['physical_goal']) if automatic else None
             assert prediction == raw['goal_prediction'] == data['goal_prediction']
             custom_rules = options.get('scoring_rules')
-            expected = (score_shot(raw['physical_goal'], data['physics'], custom_rules) if custom_rules is not None
-                        else score_week9(raw['physical_goal'], data['physics']))
+            if custom_rules is not None:
+                expected = score_shot(raw['physical_goal'], data['physics'], custom_rules)
+            elif automatic and raw['physical_goal']['reason'] == 'GOAL_PLANE_REQUIRED':
+                expected = score_video(raw['goal_entry'], data['physics'])
+            else:
+                expected = score_week9(raw['physical_goal'], data['physics'])
             assert raw['score_evaluation'] == expected
             assert raw['score'] == expected['value'] and raw['score_status'] == expected['status']
             assert expected.get('accuracy_validated', False) is False
@@ -77,7 +88,6 @@ def main():
                 assert raw['physical_goal']['status'] == 'UNDETERMINED'
                 assert raw['physical_goal']['reason'] == 'GOAL_PLANE_REQUIRED'
                 assert not raw['physical_goal']['events']
-                assert raw['score'] is None
         if 'goal_entry' in raw:
             assessment = raw['goal_entry']
             assert data['goal_entry'] == assessment
@@ -91,17 +101,22 @@ def main():
                 assert not assessment['events']
             bbox = assessment.get('goal_bbox')
             margin = assessment['rules'].get('inset_margin_px')
+            recovered_goal = {r['frame_number']: r for r in assessment.get('redetected_observations', [])}
+            assert all(r['observed'] and r['detector'] == 'goal_roi' and r['confidence'] >= .12
+                       and by_frame[n]['source'] == 'yolo' and by_frame[n]['confidence'] < .12
+                       for n, r in recovered_goal.items())
+            goal_observations = {**by_frame, **recovered_goal}
             for event in assessment['events']:
-                outside = by_frame[event['outside_frame']]
+                outside = goal_observations[event['outside_frame']]
                 assert outside['observed'] and outside['source'] == 'yolo' and outside['confidence'] >= .12
-                assert all(by_frame[n]['observed'] for n in event['continuity_frames'])
+                assert all(goal_observations[n]['observed'] for n in event['continuity_frames'])
                 for number in event['inside_yolo_frames']:
-                    observation = by_frame[number]
+                    observation = goal_observations[number]
                     assert observation['source'] == 'yolo' and observation['confidence'] >= .12
                     ball = observation['ball_bbox']
                     assert ball[0] >= bbox[0] + margin and ball[2] <= bbox[2] - margin
                     assert ball[1] >= bbox[1] + margin and ball[3] <= bbox[3] - margin
-                assert by_frame[event['first_inside_frame']]['raw_center'] == event['entry_image_position']
+                assert goal_observations[event['first_inside_frame']]['raw_center'] == event['entry_image_position']
             assert cv2.imread(str(image_dir / raw['goal_entry_image'])) is not None
         if raw['measurement_status'] == 'UNAVAILABLE':
             assert raw['speed'] is None and raw['failure_reason']
