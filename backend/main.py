@@ -110,6 +110,16 @@ class GoalArea(BaseModel):
     y2: float
 
 
+class GoalVerdict(BaseModel):
+    status: str = Field(description="GOAL, OUTSIDE, UNDETERMINED")
+    basis: Optional[str] = Field(
+        default=None,
+        description="판정 근거. MEASURED_PLANE_ESTIMATE(골대 실측 면으로 계산), "
+                    "VIDEO_NET_AND_BALL_EVIDENCE(골망 움직임과 공의 후속 관측, 계측 아님), "
+                    "USER_REVIEW(사용자가 확인한 영상). 판정하지 못하면 null")
+    evidence_frames: List[int] = Field(description="판정 근거가 된 프레임 번호")
+
+
 class AnalysisResult(BaseModel):
     status: str = Field(description="VALID 또는 ANALYSIS_FAILED")
     score: int = Field(description="슈팅 점수 0~100. 채점하지 못한 경우에도 0이 들어간다")
@@ -141,12 +151,15 @@ class AnalysisResult(BaseModel):
     goal_area: Optional[GoalArea] = Field(
         default=None,
         description="골대 사각형. 궤적과 같은 원본 영상 좌표계. 골대를 못 찾으면 null")
-    goal_entry_frame: Optional[int] = Field(
+    goal_verdict: Optional[GoalVerdict] = Field(
         default=None,
-        description="공이 골대 영역에 들어온 프레임. 판정이 서지 않으면 null")
-    goal_line_frame: Optional[int] = Field(
-        default=None,
-        description="공이 골라인을 넘은 프레임. 골대 실측 정보가 있어야 채워진다")
+        description="화면에 표시할 골인 판정과 그 근거. goal_status는 골대 실측 면으로 "
+                    "계산한 계측 결과만 담으므로, 계측이 보류여도 이 값은 골인일 수 있다. "
+                    "판정 자체가 없으면 null")
+    goal_entry_image: Optional[str] = Field(
+        default=None, description="판정 근거 확인용 이미지 파일명. 화면 표시용이 아니다")
+    observation_image: Optional[str] = Field(
+        default=None, description="관측 확인용 이미지 파일명. 화면 표시용이 아니다")
     failure_reason: Optional[str] = Field(
         default=None,
         description="status가 ANALYSIS_FAILED일 때만 포함. "

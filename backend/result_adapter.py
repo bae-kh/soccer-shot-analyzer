@@ -60,15 +60,6 @@ def _goal_verdict(raw):
     return {"status": status, "basis": verdict.get("basis"), "evidence_frames": frames}
 
 
-def _first_event_frame(section, key):
-    """판정 근거가 된 프레임. 판정을 못 했으면 사건 자체가 없다."""
-    events = (section or {}).get("events") or []
-    if not events:
-        return None
-    value = events[0].get(key)
-    return int(value) if value is not None else None
-
-
 def _trajectory(raw):
     """추적 기록을 좌표와 프레임 번호만 남긴 형태로 줄인다."""
     points = []
@@ -142,8 +133,6 @@ def to_api_result(raw, started_at, elapsed_sec=None):
         "flight_end_frame": _flight(raw, "end_frame"),
         "flight_end_reason": (raw.get("flight_segment") or {}).get("reason"),
         "goal_area": _goal_area(raw),
-        "goal_entry_frame": _first_event_frame(raw.get("goal_entry"), "confirmation_frame"),
-        "goal_line_frame": _first_event_frame(raw.get("physical_goal"), "behind_frame"),
         # 실측 계측이 서지 않아도 골망 움직임이나 사용자 확인으로 판정이 날 수
         # 있다. goal_status와 다를 수 있으므로 근거를 함께 보낸다.
         "goal_verdict": _goal_verdict(raw),

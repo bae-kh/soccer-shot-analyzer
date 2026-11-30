@@ -244,8 +244,6 @@ complete 이벤트의 data와 결과 조회의 200 응답이 같은 형태다.
 | flight_end_frame    | int    | 속도를 잰 비행 구간의 끝 프레임. 없으면 null   |
 | flight_end_reason   | string | 구간이 끝난 이유                               |
 | goal_area           | object | 골대 사각형 { x1, y1, x2, y2 }. 못 찾으면 null |
-| goal_entry_frame    | int    | 공이 골대 영역과 겹치기 시작한 프레임. 없으면 null |
-| goal_line_frame     | int    | 공이 골라인을 넘은 프레임. 없으면 null |
 | goal_verdict        | object | 화면에 표시할 골인 판정과 그 근거. 판정 자체가 없으면 null |
 | goal_entry_image    | string | 판정 근거 확인용 이미지 파일명. 화면 표시용이 아니다 |
 | observation_image   | string | 관측 확인용 이미지 파일명. 화면 표시용이 아니다 |
@@ -482,7 +480,9 @@ GOAL_NOT_DETECTED 코드도 정의되어 있으나 골인 판정 로직이 없�
 
 **지금은 대부분 UNDETERMINED와 NOT_EVALUATED로 온다.** 골대 면 정보가 들어가면 판정과 채점이 나온다.
 
-**궤적을 어디까지 그릴지 정할 때 주의한다.** goal_entry_frame은 **화면에서 공이 골대 사각형과 겹치기 시작한 프레임**이며, 공이 실제로 골대에 도달한 시점보다 이르다. 골대는 멀리 있고 공은 그 앞을 날아가는 중이기 때문이다. 실제 도달 시점은 goal_line_frame이지만 골대 실측 정보가 있어야 채워진다.
+**궤적을 어디까지 그릴지는 flight_end_frame으로 정한다.** 궤적은 공을 찬 프레임부터 추적이 끝날 때까지(보통 영상 끝)를 모두 담고 있어, 그대로 그리면 골망에 닿은 뒤 흔들리거나 바닥을 구른 점까지 그려진다.
+
+**화면에서 골대와 겹치는 시점을 기준으로 삼으면 너무 이르다.** 골대는 멀리 있고 공은 그 앞을 날아가는 중이어서, 평면에 찍힌 그림에서는 실제로 골대에 닿기 한참 전부터 겹쳐 보인다. 그래서 그 시점을 알려 주던 goal_entry_frame과 goal_line_frame은 응답에서 제거했다. 판정 근거가 된 프레임은 goal_verdict의 evidence_frames가 근거 종류와 함께 알려 준다.
 
 goal_area는 궤적과 같은 원본 영상 좌표계이므로 영상 위에 그대로 겹쳐 그릴 수 있다.
 
