@@ -348,8 +348,7 @@ def check_goal_verdict_schema():
                              "goal_verdict": {"status": "MAYBE"}}, time.time() - 2.0)
 
     print("  [골망 근거 판정]")
-    print(json.dumps({k: net[k] for k in ("goal", "goal_status", "goal_verdict",
-                                          "goal_entry_image", "observation_image")},
+    print(json.dumps({k: net[k] for k in ("goal", "goal_status", "goal_verdict")},
                      ensure_ascii=False, indent=2))
     print()
 
@@ -368,15 +367,16 @@ def check_goal_verdict_schema():
     print("  판정이 없거나 모르는 값이면 null:", empty)
 
     # 더해 둔 항목은 분석 결과의 모양과 무관하게 항상 자리를 지킨다
-    keys = ("goal_verdict", "goal_entry_image", "observation_image",
-            "flight_start_frame", "flight_end_frame", "flight_end_reason")
+    keys = ("goal_verdict", "flight_start_frame", "flight_end_frame", "flight_end_reason")
     present = all(k in result for result in (net, old, unknown) for k in keys)
     print("  추가 항목이 항상 포함:", present)
 
-    images = net["goal_entry_image"] == "shot_goal_entry.jpg" and old["goal_entry_image"] == ""
-    print("  근거 이미지 파일명 전달, 없으면 빈 문자열:", images)
+    # 분석은 판정 근거와 관측 확인 이미지를 계속 만들지만 화면에서 쓰지 않는다.
+    # 쓸 곳이 생기면 그때 꺼내기로 하고 응답에는 담지 않는다.
+    dropped = all(k not in net for k in ("goal_entry_image", "observation_image"))
+    print("  분석이 만든 확인용 이미지는 응답에 담지 않음:", dropped)
 
-    return ok and empty and present and images
+    return ok and empty and present and dropped
 
 
 if __name__ == "__main__":

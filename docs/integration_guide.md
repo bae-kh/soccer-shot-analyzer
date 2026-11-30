@@ -245,8 +245,6 @@ complete 이벤트의 data와 결과 조회의 200 응답이 같은 형태다.
 | flight_end_reason   | string | 구간이 끝난 이유                               |
 | goal_area           | object | 골대 사각형 { x1, y1, x2, y2 }. 못 찾으면 null |
 | goal_verdict        | object | 화면에 표시할 골인 판정과 그 근거. 판정 자체가 없으면 null |
-| goal_entry_image    | string | 판정 근거 확인용 이미지 파일명. 화면 표시용이 아니다 |
-| observation_image   | string | 관측 확인용 이미지 파일명. 화면 표시용이 아니다 |
 | failure_reason      | string | status가 ANALYSIS_FAILED일 때만 포함 |
 
 **goal_verdict는 goal_status와 다를 수 있다.** goal_status는 골대 실측 정보로

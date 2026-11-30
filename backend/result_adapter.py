@@ -136,10 +136,6 @@ def to_api_result(raw, started_at, elapsed_sec=None):
         # 실측 계측이 서지 않아도 골망 움직임이나 사용자 확인으로 판정이 날 수
         # 있다. goal_status와 다를 수 있으므로 근거를 함께 보낸다.
         "goal_verdict": _goal_verdict(raw),
-        # 판정과 관측을 사람이 눈으로 확인하는 이미지. /results/{파일명}으로
-        # 조회한다. 화면에 표시하는 대표 이미지는 trajectory_image다.
-        "goal_entry_image": raw.get("goal_entry_image") or "",
-        "observation_image": raw.get("observation_image") or "",
     }
 
     if not succeeded:

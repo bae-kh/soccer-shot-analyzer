@@ -156,10 +156,6 @@ class AnalysisResult(BaseModel):
         description="화면에 표시할 골인 판정과 그 근거. goal_status는 골대 실측 면으로 "
                     "계산한 계측 결과만 담으므로, 계측이 보류여도 이 값은 골인일 수 있다. "
                     "판정 자체가 없으면 null")
-    goal_entry_image: Optional[str] = Field(
-        default=None, description="판정 근거 확인용 이미지 파일명. 화면 표시용이 아니다")
-    observation_image: Optional[str] = Field(
-        default=None, description="관측 확인용 이미지 파일명. 화면 표시용이 아니다")
     failure_reason: Optional[str] = Field(
         default=None,
         description="status가 ANALYSIS_FAILED일 때만 포함. "
