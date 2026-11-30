@@ -85,7 +85,8 @@ class CaptureContextTests(unittest.TestCase):
                 rows, _ = synthetic_shot(camera, velocity=(8, -5, 8), fps=fps, frames=80)
                 selected, segment = select_flight(rows, fps, camera.width, camera.height)
                 self.assertTrue(selected)
-                self.assertLessEqual((segment['end_frame']-segment['tracking_start_frame'])/fps, .45 + 1e-9)
+                self.assertGreater(segment['start_frame'], segment['tracking_start_frame'])
+                self.assertLessEqual((segment['end_frame']-segment['start_frame'])/fps, .45 + 1e-9)
 
 
 class CameraProfileTests(unittest.TestCase):

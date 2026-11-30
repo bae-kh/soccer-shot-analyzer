@@ -93,6 +93,33 @@ class PhysicalGoalTests(unittest.TestCase):
         meta['measurement_context']['calibration']['same_camera_settings'] = False
         self.assertEqual(self.assess((rows, meta, camera, config))['reason'], 'GOAL_CALIBRATION_REQUIRED')
 
+    def test_calibrated_crossing_can_use_verified_local_camera_evidence(self):
+        rows, meta, camera, config = fixture()
+        for local_status, expected in (('FIXED_CANDIDATE', 'ESTIMATED_GOAL'), ('MOVING', 'UNDETERMINED')):
+            with self.subTest(local_status=local_status):
+                samples = []
+
+                def camera_for_crossing(frames):
+                    samples.extend(frames)
+                    return {'status': local_status}
+
+                result = assess_physical_goal(rows, meta, camera, {'kick_detected': True},
+                                              {'status': 'MOVING'}, config,
+                                              assess_evidence_motion=camera_for_crossing)
+                self.assertEqual(samples, [0, 2, 4])
+                self.assertEqual(result['status'], expected)
+                if local_status == 'FIXED_CANDIDATE':
+                    self.assertEqual(result['camera_motion_scope'], 'crossing_evidence')
+
+    def test_required_reference_check_can_reject_a_crossing_in_a_stationary_clip(self):
+        rows, meta, camera, config = fixture()
+        result = assess_physical_goal(
+            rows, meta, camera, {'kick_detected': True}, {'status': 'FIXED_CANDIDATE'}, config,
+            assess_evidence_motion=lambda _: {'status': 'UNVERIFIED', 'reason': 'SETUP_VIEW_MISMATCH'},
+            require_evidence_motion=True)
+        self.assertEqual(result['status'], 'UNDETERMINED')
+        self.assertEqual(result['reason'], 'SETUP_VIEW_MISMATCH')
+
     def test_no_plane_and_no_kick_are_held(self):
         rows, meta, camera, _ = fixture()
         self.assertEqual(assess_physical_goal(rows, meta, camera, {}, {}, None)['reason'], 'GOAL_PLANE_REQUIRED')

@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONDITIONS_PATH = ROOT / 'docs/video_capture_conditions.json'
 PROFILE_DIR = ROOT / 'backend/camera_profiles'
 FIELDS = {'timing_mode', 'slowdown_factor', 'capture_fps', 'one_frame_per_capture',
-          'intrinsics_profile_id', 'same_camera_settings', 'uncropped', 'goal_plane', 'scoring_rules', 'analysis_mode'}
+          'intrinsics_profile_id', 'same_camera_settings', 'uncropped', 'goal_plane', 'scoring_rules',
+          'analysis_mode', 'fixed_goal_setup_id'}
 DEFAULT_AUTOMATIC_OPTIONS = {'analysis_mode': 'automatic', 'timing_mode': 'normal'}
 
 
@@ -45,9 +46,13 @@ def validate_options(options):
                 raise ValueError('slowdown_factor must be at least 1')
     if mode != 'slow_motion' and any(result.get(k) is not None for k in ('capture_fps', 'slowdown_factor')):
         raise ValueError('Capture FPS/slowdown factor requires slow_motion mode')
-    profile_id = result.get('intrinsics_profile_id')
-    if profile_id is not None and not (isinstance(profile_id, str) and re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile_id)):
-        raise ValueError('Invalid intrinsics_profile_id')
+    for name in ('intrinsics_profile_id', 'fixed_goal_setup_id'):
+        profile_id = result.get(name)
+        if profile_id is not None and not (isinstance(profile_id, str)
+                                           and re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile_id)):
+            raise ValueError('Invalid ' + name)
+    if result.get('fixed_goal_setup_id') and (result.get('intrinsics_profile_id') or result.get('goal_plane')):
+        raise ValueError('Choose a fixed goal setup or supply individual camera and goal inputs')
     return result
 
 
