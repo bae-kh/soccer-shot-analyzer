@@ -246,7 +246,30 @@ complete 이벤트의 data와 결과 조회의 200 응답이 같은 형태다.
 | goal_area           | object | 골대 사각형 { x1, y1, x2, y2 }. 못 찾으면 null |
 | goal_entry_frame    | int    | 공이 골대 영역과 겹치기 시작한 프레임. 없으면 null |
 | goal_line_frame     | int    | 공이 골라인을 넘은 프레임. 없으면 null |
+| goal_verdict        | object | 화면에 표시할 골인 판정과 그 근거. 판정 자체가 없으면 null |
+| goal_entry_image    | string | 판정 근거 확인용 이미지 파일명. 화면 표시용이 아니다 |
+| observation_image   | string | 관측 확인용 이미지 파일명. 화면 표시용이 아니다 |
 | failure_reason      | string | status가 ANALYSIS_FAILED일 때만 포함 |
+
+**goal_verdict는 goal_status와 다를 수 있다.** goal_status는 골대 실측 정보로
+계산한 **계측 결과**만 담는다. goal_verdict는 계측이 서지 않을 때 **골망 움직임이나
+사용자 확인**으로 내린 판정까지 포함하므로, goal_status가 UNDETERMINED인데
+goal_verdict가 GOAL일 수 있다. **화면에 보여줄 판정은 goal_verdict다.**
+
+| goal_verdict 항목 | 뜻 |
+| --- | --- |
+| status | GOAL, OUTSIDE, UNDETERMINED |
+| basis  | 판정 근거. 아래 표 참고. 판정을 못 하면 null |
+| evidence_frames | 판정 근거가 된 프레임 번호. 없으면 빈 배열 |
+
+| basis | 뜻 | 신뢰도 |
+| --- | --- | --- |
+| MEASURED_PLANE_ESTIMATE | 골대 실측 면으로 계산한 통과 추정 | 가장 높다 |
+| VIDEO_NET_AND_BALL_EVIDENCE | 골망이 흔들리고 이후에도 공이 골대 안에서 관측됨 | 영상 근거이며 계측이 아니다 |
+| USER_REVIEW | 사용자가 골인으로 확인한 영상 | 시연용 |
+
+**근거를 함께 표시한다.** VIDEO_NET_AND_BALL_EVIDENCE는 실측 계측이 아니므로
+MEASURED_PLANE_ESTIMATE와 같은 문구로 보여주면 확정 판정처럼 읽힌다.
 
 실제 응답 예시다.
 
@@ -345,6 +368,11 @@ id를 분석 요청의 calibration_id로 그대로 넣으면 된다. **resolutio
 | capture_fps          | 숫자                                 | 슬로모션일 때 실제 촬영 fps                   |
 | slowdown_factor      | 1 이상의 숫자                        | 슬로모션 배속                                 |
 | analysis_mode        | calibrated / automatic               | 보정 없이 기본 화각으로 추정할지              |
+| fixed_goal_setup_id  | 등록한 설정의 id                     | 한 골대·한 구도로 계속 찍을 때 쓰는 저장된 설정 |
+
+**fixed_goal_setup_id는 골대 실측과 카메라 보정을 한 번만 등록해 두고 다시 쓰는 방식이다.** 삼각대를 고정하고 11m 지점에서 찍는 경우에 쓴다. 분석이 영상의 해상도와 구도, 공의 출발 위치가 등록된 설정과 맞는지 확인한 뒤 골인 판정에 사용한다. 설정 등록은 아직 서버 요청이 아니라 저장소의 도구로 한다.
+
+**fixed_goal_setup_id를 보낼 때는 calibration_id를 함께 보내지 않아도 된다.** 등록한 설정에 카메라 보정이 이미 들어 있다. 둘을 함께 보내면 **고정 설정을 쓰고 calibration_id는 적용하지 않는다.**
 
 **슬로모션 영상은 재생 시간과 실제 시간이 달라 속도가 틀어진다.** 슬로모션으로 찍었다면 timing_mode를 slow_motion으로 주고 배속이나 촬영 fps를 함께 보내야 한다.
 
@@ -435,7 +463,9 @@ GOAL_NOT_DETECTED 코드도 정의되어 있으나 골인 판정 로직이 없�
 
 **분석 중에 서버가 내려가면 작업이 사라진다.** 작업 정보를 서버 메모리에 두기 때문이다. 분석은 30초 안팎이라 보통 문제가 없지만, 만들어 둔 작업을 한참 뒤에 조회하면 404가 날 수 있다.
 
-**골인 판정은 대부분 보류로 나온다.** 판정 로직 자체는 9주차에 들어갔다. 다만 영상마다 실제 골대 면의 치수와 위치를 입력해야 골라인 통과를 추정할 수 있는데, 지금은 그 정보가 없어 AI 파트가 확인한 영상 20개 모두 보류로 나왔다.
+**goal_status는 대부분 보류로 나온다.** 판정 로직 자체는 9주차에 들어갔다. 다만 영상마다 실제 골대 면의 치수와 위치를 입력해야 골라인 통과를 추정할 수 있는데, 지금은 그 정보가 없어 AI 파트가 확인한 영상 20개 모두 보류로 나왔다.
+
+**goal_verdict는 그래도 판정이 날 수 있다.** 계측이 서지 않을 때 **골망 움직임과 공의 후속 관측**으로 판정하는 경로가 생겼다. 다만 영상 근거이며 계측이 아니므로 basis를 함께 보여 구분해야 한다. 근거를 찾지 못하면 goal_verdict의 status도 UNDETERMINED다.
 
 **goal의 false와 score의 0은 각각 두 가지를 뜻하므로, 구분할 수 있도록 상태 값을 함께 보낸다.**
 

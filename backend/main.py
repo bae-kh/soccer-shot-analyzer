@@ -334,8 +334,14 @@ async def create_analysis(
             raise ValueError("capture_options는 JSON 문자열이어야 합니다")
         if not isinstance(options, dict):
             raise ValueError("capture_options는 JSON 객체여야 합니다")
-        if profile_id:
+        # 고정 촬영 설정에는 등록할 때 지정한 카메라 보정이 이미 들어 있다.
+        # 두 보정을 함께 보내면 서로 다른 기기일 수 있어 분석이 요청을 거절하므로,
+        # 고정 설정이 지정된 요청에서는 보정 식별자를 옮겨 담지 않는다.
+        if profile_id and not options.get("fixed_goal_setup_id"):
             options["intrinsics_profile_id"] = profile_id
+        elif profile_id:
+            logger.info("고정 촬영 설정 %s 사용: 보정 식별자 %s는 적용하지 않음",
+                        options["fixed_goal_setup_id"], profile_id)
         options = validate_options(options) if options else None
     except (ValueError, TypeError) as e:
         logger.warning("분석 요청 거절: 촬영 조건이 올바르지 않음 → 422 (%s)", e)
