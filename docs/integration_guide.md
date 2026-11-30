@@ -138,6 +138,7 @@ POST /analyses/demo?outcome=no-ball&seconds=10
 2. GET /analyses/{id}/events 로 진행률을 구독한다
 3. complete 이벤트로 결과를 받는다
 4. 필요하면 GET /analyses/{id}/video 로 원본 영상을, GET /results/{파일명} 으로 결과 이미지를 가져온다
+5. 그만두려면 DELETE /analyses/{id} 로 취소한다. 올린 영상과 결과가 삭제된다
 
 구독을 안 하거나 중간에 끊어도 **분석은 서버에서 끝까지 진행된다.** 나중에 다시 구독하면 지난 진행률 없이 결과만 즉시 받는다.
 
@@ -169,6 +170,7 @@ multipart/form-data로 보낸다. 영상 외에 두 값을 함께 보낼 수 있
 | keepalive | 진행률 변화가 없는 동안     | { "type": "keepalive" }                   |
 | complete  | 분석이 끝났을 때            | { "type": "complete", "data": 결과 객체 } |
 | failed    | 분석 자체를 수행 못 한 경우 | { "type": "failed", "message": "..." }    |
+| cancelled | 취소된 작업을 구독한 경우   | { "type": "cancelled" }                  |
 
 **complete와 failed의 구분 기준**이 중요하다. 분석 파이프라인이 끝까지 실행되면 공을 못 찾았든 신뢰도가 낮든 **complete로 온다.** 결과 객체의 status가 ANALYSIS_FAILED가 되고 failure_reason에 원인이 담긴다. failed는 모델 로드 실패처럼 분석을 시작조차 못 한 경우에만 온다.
 
@@ -195,7 +197,25 @@ complete나 failed를 받으면 서버가 스트림을 닫는다. 받은 쪽에�
 
 보관 기간 7일이 지나 파일이 정리되면 id가 살아 있어도 VIDEO_NOT_FOUND가 온다.
 
-### 2.5 GET /results/{파일명}
+### 2.5 DELETE /analyses/{id}
+
+분석을 취소하고 올린 영상과 결과를 지운다.
+
+**진행 중인 분석이 즉시 멈추지는 않는다.** 영상을 한 프레임씩 도는 처리를 중간에 끊으면 파일이 반쯤 쓰일 수 있어, 분석은 끝까지 두고 **결과만 버린다.** 취소한 시점부터 진행률과 결과를 더는 받을 수 없다.
+
+| 상태 코드 | 내용                                                   |
+| --------- | ------------------------------------------------------ |
+| 200       | { "status": "CANCELLED", "message": "..." }            |
+| 200       | { "status": "ALREADY_FINISHED", "message": "..." }      |
+| 404       | 없는 id                                                |
+
+진행 중이던 작업이면 CANCELLED, 이미 끝나 있었으면 ALREADY_FINISHED가 온다. 어느 쪽이든 영상과 결과 이미지는 삭제된다.
+
+**구독 중이던 연결에는 cancelled 이벤트가 가고 스트림이 닫힌다.** 2.2의 이벤트 표를 참고한다.
+
+취소한 뒤 결과나 영상을 조회하면 404와 함께 ANALYSIS_CANCELLED가 온다. 없는 id(JOB_NOT_FOUND)와 구분된다.
+
+### 2.6 GET /results/{파일명}
 
 결과 오버레이 이미지를 돌려준다. 결과 객체의 trajectory_image 값을 그대로 경로에 넣는다.
 
@@ -220,10 +240,34 @@ complete 이벤트의 data와 결과 조회의 200 응답이 같은 형태다.
 | processing_time_sec | float  | 분석 소요 시간                       |
 | trajectory_image    | string | 결과 이미지 파일명                   |
 | comment             | string | 속도 구간별 코멘트                   |
+| flight_start_frame  | int    | 속도를 잰 비행 구간의 시작 프레임. 없으면 null |
+| flight_end_frame    | int    | 속도를 잰 비행 구간의 끝 프레임. 없으면 null   |
+| flight_end_reason   | string | 구간이 끝난 이유                               |
 | goal_area           | object | 골대 사각형 { x1, y1, x2, y2 }. 못 찾으면 null |
-| goal_entry_frame    | int    | 공이 골대 영역과 겹치기 시작한 프레임. 없으면 null |
-| goal_line_frame     | int    | 공이 골라인을 넘은 프레임. 없으면 null |
+| goal_verdict        | object | 화면에 표시할 골인 판정과 그 근거. 판정 자체가 없으면 null |
+| goal_entry_image    | string | 판정 근거 확인용 이미지 파일명. 화면 표시용이 아니다 |
+| observation_image   | string | 관측 확인용 이미지 파일명. 화면 표시용이 아니다 |
 | failure_reason      | string | status가 ANALYSIS_FAILED일 때만 포함 |
+
+**goal_verdict는 goal_status와 다를 수 있다.** goal_status는 골대 실측 정보로
+계산한 **계측 결과**만 담는다. goal_verdict는 계측이 서지 않을 때 **골망 움직임이나
+사용자 확인**으로 내린 판정까지 포함하므로, goal_status가 UNDETERMINED인데
+goal_verdict가 GOAL일 수 있다. **화면에 보여줄 판정은 goal_verdict다.**
+
+| goal_verdict 항목 | 뜻 |
+| --- | --- |
+| status | GOAL, OUTSIDE, UNDETERMINED |
+| basis  | 판정 근거. 아래 표 참고. 판정을 못 하면 null |
+| evidence_frames | 판정 근거가 된 프레임 번호. 없으면 빈 배열 |
+
+| basis | 뜻 | 신뢰도 |
+| --- | --- | --- |
+| MEASURED_PLANE_ESTIMATE | 골대 실측 면으로 계산한 통과 추정 | 가장 높다 |
+| VIDEO_NET_AND_BALL_EVIDENCE | 골망이 흔들리고 이후에도 공이 골대 안에서 관측됨 | 영상 근거이며 계측이 아니다 |
+| USER_REVIEW | 사용자가 골인으로 확인한 영상 | 시연용 |
+
+**근거를 함께 표시한다.** VIDEO_NET_AND_BALL_EVIDENCE는 실측 계측이 아니므로
+MEASURED_PLANE_ESTIMATE와 같은 문구로 보여주면 확정 판정처럼 읽힌다.
 
 실제 응답 예시다.
 
@@ -322,6 +366,11 @@ id를 분석 요청의 calibration_id로 그대로 넣으면 된다. **resolutio
 | capture_fps          | 숫자                                 | 슬로모션일 때 실제 촬영 fps                   |
 | slowdown_factor      | 1 이상의 숫자                        | 슬로모션 배속                                 |
 | analysis_mode        | calibrated / automatic               | 보정 없이 기본 화각으로 추정할지              |
+| fixed_goal_setup_id  | 등록한 설정의 id                     | 한 골대·한 구도로 계속 찍을 때 쓰는 저장된 설정 |
+
+**fixed_goal_setup_id는 골대 실측과 카메라 보정을 한 번만 등록해 두고 다시 쓰는 방식이다.** 삼각대를 고정하고 11m 지점에서 찍는 경우에 쓴다. 분석이 영상의 해상도와 구도, 공의 출발 위치가 등록된 설정과 맞는지 확인한 뒤 골인 판정에 사용한다. 설정 등록은 아직 서버 요청이 아니라 저장소의 도구로 한다.
+
+**fixed_goal_setup_id를 보낼 때는 calibration_id를 함께 보내지 않아도 된다.** 등록한 설정에 카메라 보정이 이미 들어 있다. 둘을 함께 보내면 **고정 설정을 쓰고 calibration_id는 적용하지 않는다.**
 
 **슬로모션 영상은 재생 시간과 실제 시간이 달라 속도가 틀어진다.** 슬로모션으로 찍었다면 timing_mode를 slow_motion으로 주고 배속이나 촬영 fps를 함께 보내야 한다.
 
@@ -354,6 +403,7 @@ capture_fps와 slowdown_factor는 timing_mode가 slow_motion일 때만 받는다
 | 상태 코드 | error_code            | 조건                           |
 | --------- | --------------------- | ------------------------------ |
 | 404       | JOB_NOT_FOUND         | 없는 분석 id                   |
+| 404       | ANALYSIS_CANCELLED    | 취소된 분석의 결과나 영상 조회 |
 | 404       | VIDEO_NOT_FOUND       | 영상이 보관 기간 경과로 삭제됨 |
 | 404       | IMAGE_NOT_FOUND       | 없는 결과 이미지               |
 | 404       | CALIBRATION_NOT_FOUND | 없는 보정 id                   |
@@ -411,7 +461,9 @@ GOAL_NOT_DETECTED 코드도 정의되어 있으나 골인 판정 로직이 없�
 
 **분석 중에 서버가 내려가면 작업이 사라진다.** 작업 정보를 서버 메모리에 두기 때문이다. 분석은 30초 안팎이라 보통 문제가 없지만, 만들어 둔 작업을 한참 뒤에 조회하면 404가 날 수 있다.
 
-**골인 판정은 대부분 보류로 나온다.** 판정 로직 자체는 9주차에 들어갔다. 다만 영상마다 실제 골대 면의 치수와 위치를 입력해야 골라인 통과를 추정할 수 있는데, 지금은 그 정보가 없어 AI 파트가 확인한 영상 20개 모두 보류로 나왔다.
+**goal_status는 대부분 보류로 나온다.** 판정 로직 자체는 9주차에 들어갔다. 다만 영상마다 실제 골대 면의 치수와 위치를 입력해야 골라인 통과를 추정할 수 있는데, 지금은 그 정보가 없어 AI 파트가 확인한 영상 20개 모두 보류로 나왔다.
+
+**goal_verdict는 그래도 판정이 날 수 있다.** 계측이 서지 않을 때 **골망 움직임과 공의 후속 관측**으로 판정하는 경로가 생겼다. 다만 영상 근거이며 계측이 아니므로 basis를 함께 보여 구분해야 한다. 근거를 찾지 못하면 goal_verdict의 status도 UNDETERMINED다.
 
 **goal의 false와 score의 0은 각각 두 가지를 뜻하므로, 구분할 수 있도록 상태 값을 함께 보낸다.**
 
@@ -428,13 +480,25 @@ GOAL_NOT_DETECTED 코드도 정의되어 있으나 골인 판정 로직이 없�
 
 **지금은 대부분 UNDETERMINED와 NOT_EVALUATED로 온다.** 골대 면 정보가 들어가면 판정과 채점이 나온다.
 
-**궤적을 어디까지 그릴지 정할 때 주의한다.** goal_entry_frame은 **화면에서 공이 골대 사각형과 겹치기 시작한 프레임**이며, 공이 실제로 골대에 도달한 시점보다 이르다. 골대는 멀리 있고 공은 그 앞을 날아가는 중이기 때문이다. 실제 도달 시점은 goal_line_frame이지만 골대 실측 정보가 있어야 채워진다.
+**궤적을 어디까지 그릴지는 flight_end_frame으로 정한다.** 궤적은 공을 찬 프레임부터 추적이 끝날 때까지(보통 영상 끝)를 모두 담고 있어, 그대로 그리면 골망에 닿은 뒤 흔들리거나 바닥을 구른 점까지 그려진다.
+
+**화면에서 골대와 겹치는 시점을 기준으로 삼으면 너무 이르다.** 골대는 멀리 있고 공은 그 앞을 날아가는 중이어서, 평면에 찍힌 그림에서는 실제로 골대에 닿기 한참 전부터 겹쳐 보인다. 그래서 그 시점을 알려 주던 goal_entry_frame과 goal_line_frame은 응답에서 제거했다. 판정 근거가 된 프레임은 goal_verdict의 evidence_frames가 근거 종류와 함께 알려 준다.
 
 goal_area는 궤적과 같은 원본 영상 좌표계이므로 영상 위에 그대로 겹쳐 그릴 수 있다.
 
-**서버를 재시작하면 진행 중이거나 끝난 작업을 조회할 수 없다.** 작업 정보를 서버 메모리에 두기 때문이다. 영상 파일은 7일 남지만 id로 찾을 수 없게 된다. **배포된 서버는 15분 동안 요청이 없으면 잠들면서 같은 일이 일어나므로, 작업을 만들고 한참 뒤에 조회하면 404가 날 수 있다.** 저장된 보정도 함께 사라진다.
+**비행 구간은 공이 날아간 전체 범위가 아니다.** 속도를 재기 위해 차고 난 직후 **최대 0.45초**까지만 자른 구간이다. 그래서 공이 오래 날아가는 영상에서는 구간이 끝난 뒤에도 공이 계속 날아간다.
 
-**분석 취소 기능이 없다.** 화면에서 연결을 끊으면 더 이상 진행률을 받지 않지만, 서버 쪽 분석은 끝까지 진행된다.
+구간이 끝난 이유를 함께 보내므로 그 값을 보고 판단한다.
+
+| flight_end_reason   | 뜻                                        |
+| ------------------- | ----------------------------------------- |
+| EARLY_WINDOW_LIMIT  | 0.45초 한도에 걸림. **공은 더 날아갔을 수 있다** |
+| OBSERVATION_GAP     | 공을 놓쳐 구간이 끊김                      |
+| TRACKING_ENDED      | 추적이 끝나 구간도 끝남                    |
+
+TRACKING_ENDED면 그 프레임까지가 실제로 추적한 전부이므로 그대로 써도 된다. EARLY_WINDOW_LIMIT이면 뒤가 더 있을 수 있으므로 화면에서 따로 판단해야 한다.
+
+**서버를 재시작하면 진행 중이거나 끝난 작업을 조회할 수 없다.** 작업 정보를 서버 메모리에 두기 때문이다. 영상 파일은 7일 남지만 id로 찾을 수 없게 된다. **배포된 서버는 15분 동안 요청이 없으면 잠들면서 같은 일이 일어나므로, 작업을 만들고 한참 뒤에 조회하면 404가 날 수 있다.** 저장된 보정도 함께 사라진다.
 
 **사용자 구분이 없다.** id를 알면 누구나 조회할 수 있다. 로그인이나 권한 확인이 없다.
 

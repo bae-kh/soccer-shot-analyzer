@@ -28,6 +28,13 @@ FAILURE_REASON_MAP = {
 
 
 
+
+def _flight(raw, key):
+    """속도 계산에 쓴 비행 구간의 프레임 번호."""
+    value = (raw.get("flight_segment") or {}).get(key)
+    return int(value) if value is not None else None
+
+
 def _goal_area(raw):
     """골대 사각형. 궤적과 같은 원본 영상 좌표계다."""
     area = raw.get("goal_area") or {}
@@ -38,13 +45,19 @@ def _goal_area(raw):
     return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
 
 
-def _first_event_frame(section, key):
-    """판정 근거가 된 프레임. 판정을 못 했으면 사건 자체가 없다."""
-    events = (section or {}).get("events") or []
-    if not events:
+def _goal_verdict(raw):
+    """앱에 표시하는 골인 판정과 그 근거.
+
+    goal_status는 실측 골대 면으로 계산한 계측 결과만 담는다. 이 값은 계측이
+    서지 않을 때 골망 움직임이나 사용자 확인으로 내린 판정까지 포함하므로,
+    둘이 다를 수 있다. 근거(basis)를 함께 보내 화면이 구분하게 한다.
+    """
+    verdict = raw.get("goal_verdict") or {}
+    status = verdict.get("status")
+    if status not in ("GOAL", "OUTSIDE", "UNDETERMINED"):
         return None
-    value = events[0].get(key)
-    return int(value) if value is not None else None
+    frames = [int(n) for n in (verdict.get("evidence_frames") or []) if n is not None]
+    return {"status": status, "basis": verdict.get("basis"), "evidence_frames": frames}
 
 
 def _trajectory(raw):
@@ -113,9 +126,20 @@ def to_api_result(raw, started_at, elapsed_sec=None):
         "comment": raw.get("comment") or "",
         # 화면에서 골대를 그리고 궤적을 어디까지 보여줄지 정하는 데 쓴다.
         # 골대를 찾지 못했거나 판정이 서지 않으면 각각 null이 된다.
+        # 속도를 잰 비행 구간. 궤적을 어디까지 보여줄지 정할 때 참고한다.
+        # 다만 차고 난 직후 0.45초까지만 보는 구간이므로 공이 끝까지 날아간
+        # 범위와 다를 수 있다. 끝난 이유를 함께 보내 화면이 판단하게 한다.
+        "flight_start_frame": _flight(raw, "start_frame"),
+        "flight_end_frame": _flight(raw, "end_frame"),
+        "flight_end_reason": (raw.get("flight_segment") or {}).get("reason"),
         "goal_area": _goal_area(raw),
-        "goal_entry_frame": _first_event_frame(raw.get("goal_entry"), "confirmation_frame"),
-        "goal_line_frame": _first_event_frame(raw.get("physical_goal"), "behind_frame"),
+        # 실측 계측이 서지 않아도 골망 움직임이나 사용자 확인으로 판정이 날 수
+        # 있다. goal_status와 다를 수 있으므로 근거를 함께 보낸다.
+        "goal_verdict": _goal_verdict(raw),
+        # 판정과 관측을 사람이 눈으로 확인하는 이미지. /results/{파일명}으로
+        # 조회한다. 화면에 표시하는 대표 이미지는 trajectory_image다.
+        "goal_entry_image": raw.get("goal_entry_image") or "",
+        "observation_image": raw.get("observation_image") or "",
     }
 
     if not succeeded:

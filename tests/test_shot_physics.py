@@ -3,11 +3,13 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 import numpy as np
 import cv2
 
 from backend.camera_geometry import CameraModel, load_camera, assess_camera_motion
+from backend.flight_recovery import recover_speed
 from backend.shot_physics import estimate_shot, select_flight
 from tools.run_ai_baseline import classify_result
 
@@ -247,6 +249,15 @@ class PhysicsTests(unittest.TestCase):
         self.assertGreaterEqual(selected[0]['frame_number'], 9)
         self.assertTrue(all(r['frame_number'] >= 9 for r in selected))
 
+    def test_very_late_motion_does_not_become_an_early_shot(self):
+        rows, metadata = synthetic_shot(self.camera, fps=30, frames=30)
+        for i, row in enumerate(rows):
+            x = 400 + 15 * max(0, i - 16)
+            row.update(raw_center=[x, 700], ball_bbox=[x-10, 690, x+10, 710])
+        selected, segment = select_flight(rows, metadata['fps'], 1920, 1080)
+        self.assertFalse(selected)
+        self.assertEqual(segment['reason'], 'NO_CONFIRMED_FLIGHT')
+
     def test_single_jump_with_duplicate_frames_does_not_confirm_flight(self):
         rows, metadata = synthetic_shot(self.camera)
         for i, row in enumerate(rows):
@@ -276,6 +287,40 @@ class PhysicsTests(unittest.TestCase):
         result = estimate_shot(rows, metadata, self.camera)
         self.assertIsNone(result['speed'])
         self.assertEqual(result['failure_reason'], 'INSUFFICIENT_FLIGHT_OBSERVATIONS')
+
+    def test_fresh_crop_detection_can_restore_speed_without_changing_the_tracking_record(self):
+        camera = CameraModel.assumed(1920, 1080)
+        complete, metadata = synthetic_shot(camera, velocity=(5, -5, 14), fps=30, frames=6)
+        metadata['measurement_context'] = {'timing': {'effective_capture_fps': 30}, 'problems': []}
+        rows = complete[:-1] + [{**complete[-1], 'source': 'missing', 'observed': False,
+                                 'ball_bbox': None, 'raw_center': None, 'confidence': None}]
+        frame = np.zeros((8, 8, 3), dtype=np.uint8)
+        motion = {'status': 'FIXED_CANDIDATE'}
+        x1, y1, x2, y2 = complete[-1]['ball_bbox']
+        bbox = [*complete[-1]['raw_center'], x2 - x1, y2 - y1]
+        initial = {'bbox': bbox}
+        inspector = Mock()
+        inspector.inspect.return_value = {'usable': True}
+        with patch('backend.flight_recovery.cv2.VideoCapture') as video, \
+                patch('backend.flight_recovery.BallObservationGuard') as guard:
+            video.return_value.read.return_value = (True, frame)
+            guard.return_value.inspect.return_value = {'accepted': True}
+            for confidence in (.05, .9):
+                with self.subTest(confidence=confidence):
+                    estimate = estimate_shot(rows, metadata, camera, motion)
+                    self.assertEqual(estimate['failure_reason'], 'INSUFFICIENT_FLIGHT_OBSERVATIONS')
+                    result = recover_speed('shot.mp4', rows, metadata, camera, estimate, lambda _: motion,
+                                           initial, frame, inspector,
+                                           lambda *_: [{'bbox': bbox, 'confidence': confidence}])
+                    recovery = result['physics_diagnostics']['flight_recovery']
+                    if confidence >= .12:
+                        self.assertEqual(result['measurement_status'], 'ESTIMATED')
+                        self.assertEqual(recovery['used_frames'], [5])
+                        self.assertEqual(recovery['used_observations'][0]['detector'], 'flight_roi')
+                    else:
+                        self.assertIsNone(result['speed'])
+                        self.assertEqual(recovery['used_frames'], [])
+                    self.assertEqual(rows[-1]['source'], 'missing')
 
 
 if __name__ == '__main__':

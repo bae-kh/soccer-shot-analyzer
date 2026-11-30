@@ -68,7 +68,8 @@ CHESSBOARD_SQUARE_M = 0.025
 # 분석 작업과 보정 작업 상태. 서버 메모리에만 두므로 재시작하면 사라진다
 jobs = {}
 calibrations = {}
-TERMINAL_STATUSES = {"VALID", "ANALYSIS_FAILED", "ERROR"}
+# 더 기다릴 필요가 없는 상태. 진행률 구독은 여기에 닿으면 스트림을 닫는다
+TERMINAL_STATUSES = {"VALID", "ANALYSIS_FAILED", "ERROR", "CANCELLED"}
 
 # 연동용 예시 작업. 기본은 꺼져 있고 SAMPLE_DATA=1 일 때만 채운다
 SAMPLE_DATA_ENABLED = os.getenv("SAMPLE_DATA") == "1"
@@ -109,6 +110,16 @@ class GoalArea(BaseModel):
     y2: float
 
 
+class GoalVerdict(BaseModel):
+    status: str = Field(description="GOAL, OUTSIDE, UNDETERMINED")
+    basis: Optional[str] = Field(
+        default=None,
+        description="판정 근거. MEASURED_PLANE_ESTIMATE(골대 실측 면으로 계산), "
+                    "VIDEO_NET_AND_BALL_EVIDENCE(골망 움직임과 공의 후속 관측, 계측 아님), "
+                    "USER_REVIEW(사용자가 확인한 영상). 판정하지 못하면 null")
+    evidence_frames: List[int] = Field(description="판정 근거가 된 프레임 번호")
+
+
 class AnalysisResult(BaseModel):
     status: str = Field(description="VALID 또는 ANALYSIS_FAILED")
     score: int = Field(description="슈팅 점수 0~100. 채점하지 못한 경우에도 0이 들어간다")
@@ -129,15 +140,26 @@ class AnalysisResult(BaseModel):
     processing_time_sec: float = Field(description="분석 소요 시간 (초)")
     trajectory_image: str = Field(description="결과 오버레이 이미지 파일명")
     comment: str
+    flight_start_frame: Optional[int] = Field(
+        default=None, description="속도를 잰 비행 구간의 시작 프레임")
+    flight_end_frame: Optional[int] = Field(
+        default=None, description="속도를 잰 비행 구간의 끝 프레임")
+    flight_end_reason: Optional[str] = Field(
+        default=None,
+        description="구간이 끝난 이유. EARLY_WINDOW_LIMIT(0.45초 한도, 공은 더 날아갔을 수 있음), "
+                    "OBSERVATION_GAP(관측 끊김), TRACKING_ENDED(추적 종료)")
     goal_area: Optional[GoalArea] = Field(
         default=None,
         description="골대 사각형. 궤적과 같은 원본 영상 좌표계. 골대를 못 찾으면 null")
-    goal_entry_frame: Optional[int] = Field(
+    goal_verdict: Optional[GoalVerdict] = Field(
         default=None,
-        description="공이 골대 영역에 들어온 프레임. 판정이 서지 않으면 null")
-    goal_line_frame: Optional[int] = Field(
-        default=None,
-        description="공이 골라인을 넘은 프레임. 골대 실측 정보가 있어야 채워진다")
+        description="화면에 표시할 골인 판정과 그 근거. goal_status는 골대 실측 면으로 "
+                    "계산한 계측 결과만 담으므로, 계측이 보류여도 이 값은 골인일 수 있다. "
+                    "판정 자체가 없으면 null")
+    goal_entry_image: Optional[str] = Field(
+        default=None, description="판정 근거 확인용 이미지 파일명. 화면 표시용이 아니다")
+    observation_image: Optional[str] = Field(
+        default=None, description="관측 확인용 이미지 파일명. 화면 표시용이 아니다")
     failure_reason: Optional[str] = Field(
         default=None,
         description="status가 ANALYSIS_FAILED일 때만 포함. "
@@ -325,8 +347,14 @@ async def create_analysis(
             raise ValueError("capture_options는 JSON 문자열이어야 합니다")
         if not isinstance(options, dict):
             raise ValueError("capture_options는 JSON 객체여야 합니다")
-        if profile_id:
+        # 고정 촬영 설정에는 등록할 때 지정한 카메라 보정이 이미 들어 있다.
+        # 두 보정을 함께 보내면 서로 다른 기기일 수 있어 분석이 요청을 거절하므로,
+        # 고정 설정이 지정된 요청에서는 보정 식별자를 옮겨 담지 않는다.
+        if profile_id and not options.get("fixed_goal_setup_id"):
             options["intrinsics_profile_id"] = profile_id
+        elif profile_id:
+            logger.info("고정 촬영 설정 %s 사용: 보정 식별자 %s는 적용하지 않음",
+                        options["fixed_goal_setup_id"], profile_id)
         options = validate_options(options) if options else None
     except (ValueError, TypeError) as e:
         logger.warning("분석 요청 거절: 촬영 조건이 올바르지 않음 → 422 (%s)", e)
@@ -377,6 +405,11 @@ async def create_analysis(
         try:
             raw = process_video_with_progress(file_path, output_image_path, on_progress,
                                               capture_options=options)
+            # 분석 도중 취소되었으면 결과를 버린다. CV 처리 루프를 중간에
+            # 끊는 것이 어려워 분석은 끝까지 돌리고 결과만 폐기한다.
+            if analysis_id not in jobs or jobs[analysis_id]["status"] == "CANCELLED":
+                logger.info("[%s] 취소된 작업이라 결과를 버림", short_id)
+                return
             # 분석 결과를 프론트엔드가 쓰는 응답 형식으로 바꾼다
             result = to_api_result(raw, started)
             jobs[analysis_id]["result"] = result
@@ -387,8 +420,9 @@ async def create_analysis(
                         result.get("failure_reason", ""), time.time() - started)
         except Exception as e:
             logger.exception("[%s] 분석 중 예외: %s", short_id, e)
-            jobs[analysis_id]["status"] = "ERROR"
-            jobs[analysis_id]["error"] = str(e)
+            if analysis_id in jobs and jobs[analysis_id]["status"] != "CANCELLED":
+                jobs[analysis_id]["status"] = "ERROR"
+                jobs[analysis_id]["error"] = str(e)
 
     # 구독 여부와 무관하게 분석이 끝까지 진행되도록 요청과 분리해 실행한다
     asyncio.get_running_loop().run_in_executor(None, run_analysis)
@@ -515,7 +549,9 @@ async def analysis_events(analysis_id: str):
             await asyncio.sleep(0.2)
 
         # 이미 끝난 작업에 뒤늦게 붙은 경우에도 지난 진행률 없이 결과만 바로 받는다
-        if job["status"] == "ERROR":
+        if job["status"] == "CANCELLED":
+            yield f"data: {json.dumps({'type': 'cancelled'})}\n\n"
+        elif job["status"] == "ERROR":
             yield f"data: {json.dumps({'type': 'failed', 'message': job['error']})}\n\n"
         else:
             yield f"data: {json.dumps({'type': 'complete', 'data': job['result']})}\n\n"
@@ -543,6 +579,12 @@ def analysis_result(analysis_id: str):
             content={"error_code": "JOB_NOT_FOUND", "message": "분석 작업을 찾을 수 없습니다"},
         )
 
+    if job["status"] == "CANCELLED":
+        return JSONResponse(
+            status_code=404,
+            content={"error_code": "ANALYSIS_CANCELLED", "message": "취소된 분석입니다"},
+        )
+
     if job["status"] not in TERMINAL_STATUSES:
         return JSONResponse(
             status_code=202,
@@ -556,6 +598,67 @@ def analysis_result(analysis_id: str):
         )
 
     return JSONResponse(status_code=200, content=job["result"])
+
+class CancelResponse(BaseModel):
+    status: str = Field(description="CANCELLED 또는 ALREADY_FINISHED")
+    message: str
+
+
+@app.delete(
+    "/analyses/{analysis_id}",
+    tags=["분석"],
+    summary="분석 작업 취소",
+    description=(
+        "분석 작업을 취소하고 보관 중인 영상과 결과를 지운다.\n\n"
+        "**진행 중인 분석은 즉시 멈추지 않는다.** 영상을 프레임 단위로 도는 처리를 중간에 끊으면 "
+        "파일이 반쯤 쓰이거나 모델이 어중간한 상태로 남을 수 있어, 분석은 끝까지 두고 "
+        "**결과만 폐기한다.** 취소한 시점부터 진행률과 결과를 더는 받을 수 없다.\n\n"
+        "구독 중이던 연결에는 cancelled 이벤트가 가고 스트림이 닫힌다. "
+        "이미 끝난 작업을 취소하면 결과와 영상을 지우고 ALREADY_FINISHED를 돌려준다."
+    ),
+    responses={
+        200: {"model": CancelResponse, "description": "취소됨 또는 이미 끝나 있었음"},
+        404: {"model": ErrorResponse, "description": "JOB_NOT_FOUND"},
+    },
+)
+def cancel_analysis(analysis_id: str):
+    job = jobs.get(analysis_id)
+    if job is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error_code": "JOB_NOT_FOUND", "message": "분석 작업을 찾을 수 없습니다"},
+        )
+
+    short_id = analysis_id[:8]
+    was_running = job["status"] not in TERMINAL_STATUSES
+
+    # 구독 중인 연결이 상태를 보고 스트림을 닫도록 먼저 표시한다
+    job["status"] = "CANCELLED"
+    job["result"] = None
+
+    # 원본 영상과 결과 이미지는 취소했으면 남겨 둘 이유가 없다
+    video_path = job.get("video_path")
+    if video_path and os.path.isfile(video_path):
+        base = os.path.splitext(os.path.basename(video_path))[0]
+        for name in os.listdir(UPLOAD_DIR):
+            if name.startswith(base):
+                try:
+                    os.remove(os.path.join(UPLOAD_DIR, name))
+                except OSError as e:
+                    logger.warning("[%s] 파일 삭제 실패: %s (%s)", short_id, name, e)
+
+    logger.info("[%s] 분석 취소 (%s)", short_id, "진행 중이던 작업" if was_running else "이미 끝난 작업")
+
+    if was_running:
+        return JSONResponse(content={
+            "status": "CANCELLED",
+            "message": "분석을 취소했습니다. 진행 중인 처리는 끝까지 돌지만 결과는 저장되지 않습니다",
+        })
+    return JSONResponse(content={
+        "status": "ALREADY_FINISHED",
+        "message": "이미 끝난 분석입니다. 결과와 영상을 삭제했습니다",
+    })
+
 
 @app.get(
     "/analyses/{analysis_id}/video",
@@ -578,6 +681,12 @@ def analysis_video(analysis_id: str):
         return JSONResponse(
             status_code=404,
             content={"error_code": "JOB_NOT_FOUND", "message": "분석 작업을 찾을 수 없습니다"},
+        )
+
+    if job["status"] == "CANCELLED":
+        return JSONResponse(
+            status_code=404,
+            content={"error_code": "ANALYSIS_CANCELLED", "message": "취소된 분석입니다"},
         )
 
     path = job.get("video_path")

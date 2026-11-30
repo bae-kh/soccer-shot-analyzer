@@ -307,6 +307,78 @@ def check_result_schema():
     return ok
 
 
+def check_goal_verdict_schema():
+    """골인 판정과 근거 항목이 응답에 제대로 담기는지 확인한다.
+
+    goal_status는 실측 골대 면으로 계산한 계측 결과만 담고, goal_verdict는
+    계측이 서지 않을 때 골망 움직임이나 사용자 확인으로 내린 판정까지
+    포함한다. 둘을 하나로 묶으면 근거가 다른 판정이 같은 값으로 보이므로,
+    서로 독립인지를 함께 확인한다.
+    """
+    print()
+    print("=" * 62)
+    print("골인 판정과 근거 항목")
+    print("=" * 62)
+
+    load_main({})
+    from result_adapter import to_api_result
+
+    base = {"measurement_status": "ESTIMATED", "speed": 71.6, "trajectory": [],
+            "tracking_summary": {"observed_points": 0},
+            "video_metadata": {"width": 1280, "height": 720, "fps": 24.0},
+            "trajectory_image": "shot_result.jpg", "comment": "",
+            "flight_segment": {"start_frame": 56, "end_frame": 65,
+                               "reason": "EARLY_WINDOW_LIMIT"}}
+
+    # 실측 계측은 보류인데 골망 움직임으로 골인이 난 경우
+    net = to_api_result({**base,
+        "physical_goal": {"status": "UNDETERMINED", "reason": "GOAL_PLANE_REQUIRED"},
+        "goal_verdict": {"status": "GOAL", "basis": "VIDEO_NET_AND_BALL_EVIDENCE",
+                         "reason": "NET_MOTION_AND_CONTINUED_BALL_OBSERVATIONS",
+                         "evidence_frames": [58, 61, 64]},
+        "goal_entry_image": "shot_goal_entry.jpg",
+        "observation_image": "shot_observed.jpg"}, time.time() - 2.0)
+
+    # 판정 경로가 없던 예전 분석 결과
+    old = to_api_result({**base, "physical_goal": {"status": "UNDETERMINED"}},
+                        time.time() - 2.0)
+
+    # 명세에 없는 판정 값은 받아들이지 않는다
+    unknown = to_api_result({**base, "physical_goal": {"status": "UNDETERMINED"},
+                             "goal_verdict": {"status": "MAYBE"}}, time.time() - 2.0)
+
+    print("  [골망 근거 판정]")
+    print(json.dumps({k: net[k] for k in ("goal", "goal_status", "goal_verdict",
+                                          "goal_entry_image", "observation_image")},
+                     ensure_ascii=False, indent=2))
+    print()
+
+    verdict = net["goal_verdict"]
+    # 계측 결과와 앱 판정은 서로 다른 값일 수 있어야 한다
+    ok = net["goal_status"] == "UNDETERMINED" and verdict["status"] == "GOAL"
+    # goal은 계측 결과만 따른다. 앱 판정이 골인이어도 바뀌지 않는다
+    ok &= net["goal"] is False
+    ok &= verdict["basis"] == "VIDEO_NET_AND_BALL_EVIDENCE"
+    ok &= verdict["evidence_frames"] == [58, 61, 64]
+    ok &= set(verdict) == {"status", "basis", "evidence_frames"}
+    print("  계측 보류와 앱 판정이 서로 독립:", ok)
+
+    # 판정이 없으면 null로 두어 화면이 판정 없음을 구분할 수 있게 한다
+    empty = old["goal_verdict"] is None and unknown["goal_verdict"] is None
+    print("  판정이 없거나 모르는 값이면 null:", empty)
+
+    # 더해 둔 항목은 분석 결과의 모양과 무관하게 항상 자리를 지킨다
+    keys = ("goal_verdict", "goal_entry_image", "observation_image",
+            "flight_start_frame", "flight_end_frame", "flight_end_reason")
+    present = all(k in result for result in (net, old, unknown) for k in keys)
+    print("  추가 항목이 항상 포함:", present)
+
+    images = net["goal_entry_image"] == "shot_goal_entry.jpg" and old["goal_entry_image"] == ""
+    print("  근거 이미지 파일명 전달, 없으면 빈 문자열:", images)
+
+    return ok and empty and present and images
+
+
 if __name__ == "__main__":
     results = [
         check_upload_validation(),
@@ -314,6 +386,7 @@ if __name__ == "__main__":
         check_calibration(),
         check_video_endpoint(),
         check_result_schema(),
+        check_goal_verdict_schema(),
     ]
     print()
     print("전체 결과:", "모두 통과" if all(results) else "실패 있음")

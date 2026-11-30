@@ -44,7 +44,7 @@ function App() {
         <p className="text-slate-400 text-lg font-light tracking-wide">축구 슈팅 궤적 및 속도 추정 프로토타입</p>
       </header>
 
-      <main className="w-full max-w-md bg-slate-800/80 backdrop-blur-lg border border-slate-700/50 rounded-2xl shadow-[0_0_40px_rgba(16,185,129,0.1)] overflow-hidden p-6 transition-all duration-500">
+      <main className={`w-full ${result ? 'max-w-4xl' : 'max-w-md'} bg-slate-800/80 backdrop-blur-lg border border-slate-700/50 rounded-2xl shadow-[0_0_40px_rgba(16,185,129,0.1)] overflow-hidden p-4 sm:p-6`}>
         {!result ? (
           <Upload
             onUploadStart={() => {

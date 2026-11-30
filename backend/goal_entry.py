@@ -14,7 +14,8 @@ def goal_camera_interval(trajectory, goal_area, tracked_end):
     return min(reference, first), max(reference, tracked_end)
 
 
-def assess_goal_entry(trajectory, goal_area, metadata, tracking_summary, camera_motion=None):
+def assess_goal_entry(trajectory, goal_area, metadata, tracking_summary, camera_motion=None, *,
+                      assess_evidence_motion=None):
     """Use contiguous raw observations; predictions and fitted paths are not inputs.
 
     Two trusted YOLO observations inside the inset rectangle must follow an
@@ -50,10 +51,11 @@ def assess_goal_entry(trajectory, goal_area, metadata, tracking_summary, camera_
     result['rules']['inset_margin_px'] = margin
     if not tracking_summary.get('kick_detected'):
         return unavailable('KICK_NOT_DETECTED')
-    if result['camera_motion']['status'] == 'MOVING':
-        return unavailable('CAMERA_MOVING')
-    if result['camera_motion']['status'] != 'FIXED_CANDIDATE':
-        return unavailable('CAMERA_MOTION_UNVERIFIED')
+    motion_status = result['camera_motion']['status']
+    camera_issue = 'CAMERA_MOVING' if motion_status == 'MOVING' else 'CAMERA_MOTION_UNVERIFIED'
+    needs_motion_check = motion_status != 'FIXED_CANDIDATE'
+    if needs_motion_check and assess_evidence_motion is None:
+        return unavailable(camera_issue)
     numbers = [r.get('frame_number') for r in trajectory]
     if any(not isinstance(n, int) or isinstance(n, bool) or n < 0 for n in numbers) or any(
             a >= b for a, b in zip(numbers, numbers[1:])):
@@ -96,16 +98,23 @@ def assess_goal_entry(trajectory, goal_area, metadata, tracking_summary, camera_
         trusted = [r for r in inside if r['source'] == 'yolo' and r['confidence'] >= .12]
         if len(trusted) < 2:
             continue
-        travel = math.dist(outside['raw_center'], trusted[-1]['raw_center'])
+        entry = trusted[0]
+        confirmation = trusted[-1]
+        # Smartphone edits can repeat a frame. Require a distinct ball observation.
+        left, top, right, bottom = entry['ball_bbox']
+        tolerance = max(1., min(right - left, bottom - top) * .04)
+        box_change = max(abs(a - b) for a, b in zip(entry['ball_bbox'], confirmation['ball_bbox']))
+        if math.dist(entry['raw_center'], confirmation['raw_center']) <= 1 and box_change <= tolerance:
+            continue
+        travel = math.dist(outside['raw_center'], confirmation['raw_center'])
         if travel < max(3., (outside['ball_bbox'][2] - outside['ball_bbox'][0]) * .25):
             continue
-        entry = trusted[0]
         result['events'].append({'outside_frame': outside['frame_number'],
                                  'outside_center': list(outside['raw_center']),
                                  'first_inside_frame': entry['frame_number'],
-                                 'confirmation_frame': trusted[1]['frame_number'],
-                                 'inside_yolo_frames': [r['frame_number'] for r in trusted[:2]],
-                                 'continuity_frames': list(range(outside['frame_number'], trusted[1]['frame_number'] + 1)),
+                                 'confirmation_frame': confirmation['frame_number'],
+                                 'inside_yolo_frames': [entry['frame_number'], confirmation['frame_number']],
+                                 'continuity_frames': list(range(outside['frame_number'], confirmation['frame_number'] + 1)),
                                  'entry_image_position': list(entry['raw_center']),
                                  'entry_image_position_normalized': [(entry['raw_center'][0] - bbox[0]) / (bbox[2] - bbox[0]),
                                                                      (entry['raw_center'][1] - bbox[1]) / (bbox[3] - bbox[1])]})
@@ -113,6 +122,19 @@ def assess_goal_entry(trajectory, goal_area, metadata, tracking_summary, camera_
         outside, inside = None, []
     result['trusted_yolo_observations'] = eligible_count
     result['overlapping_yolo_observations'] = overlap_count
+    if needs_motion_check:
+        verified = []
+        for event in result['events']:
+            evidence = [event['outside_frame'], *event['inside_yolo_frames']]
+            motion = assess_evidence_motion(evidence)
+            if motion['status'] == 'FIXED_CANDIDATE':
+                verified.append(event)
+                if not result.get('camera_motion_scope'):
+                    result.update(camera_motion=motion, camera_motion_scope='entry_evidence',
+                                  full_track_camera_motion_status=motion_status)
+        result['events'] = verified
+        if not verified:
+            return unavailable(camera_issue)
     if result['events']:
         result.update(status='CANDIDATE_OBSERVED', reason='OBSERVED_IMAGE_REGION_ENTRY')
         result['evidence_frames'] = sorted({n for e in result['events']

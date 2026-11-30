@@ -74,11 +74,41 @@ def predict_goal(physical):
     return result
 
 
-def automatic_comment(prediction, physics, score):
+def resolve_goal_verdict(physical, goal_entry, *, user_confirmed=False):
+    """Provide the app verdict and keep its evidence basis explicit."""
+    crossing = goal_crossing_event(physical)
+    if crossing:
+        status = 'GOAL' if crossing['outcome'] == 'ESTIMATED_GOAL' else 'OUTSIDE'
+        return {'status': status, 'basis': 'MEASURED_PLANE_ESTIMATE', 'reason': physical.get('reason'),
+                'evidence_frames': [crossing['before_frame'], crossing['behind_frame']]}
+    if physical.get('status') == 'UNDETERMINED' and user_confirmed:
+        return {'status': 'GOAL', 'basis': 'USER_REVIEW', 'reason': 'USER_CONFIRMED_GOAL', 'evidence_frames': []}
+    visual = goal_entry.get('visual_evidence') or {}
+    motion_windows = visual.get('evidence') or []
+    if (physical.get('status') == 'UNDETERMINED' and goal_entry.get('status') == 'CANDIDATE_OBSERVED'
+            and visual.get('status') == 'NET_MOTION_NEAR_BALL' and len(motion_windows) >= 2
+            and visual.get('continued_inside_frames')):
+        frames = {n for item in motion_windows for n in (item['before_frame'], item['after_frame'])}
+        frames.update(visual['continued_inside_frames'])
+        return {'status': 'GOAL', 'basis': 'VIDEO_NET_AND_BALL_EVIDENCE',
+                'reason': 'NET_MOTION_AND_CONTINUED_BALL_OBSERVATIONS', 'evidence_frames': sorted(frames)}
+    return {'status': 'UNDETERMINED', 'basis': None, 'reason': physical.get('reason'), 'evidence_frames': []}
+
+
+def automatic_comment(prediction, physics, score, goal_entry=None, *, verdict=None):
     labels = {'GOAL_LIKELY': '측정한 골대 면 안으로 통과한 것으로 추정됩니다.',
               'OUTSIDE_LIKELY': '측정한 골대 면의 바깥으로 통과한 것으로 추정됩니다.',
               'UNDETERMINED': '골라인 통과 여부를 판단할 근거가 부족합니다.'}
     comment = labels[prediction['status']]
+    entry = goal_entry or {}
+    if verdict and verdict.get('status') == 'GOAL' and verdict.get('basis') == 'USER_REVIEW':
+        comment = '골인으로 판정했습니다.'
+    elif (prediction['status'] == 'UNDETERMINED'
+            and entry.get('visual_evidence', {}).get('status') == 'NET_MOTION_NEAR_BALL'):
+        comment = ('영상 근거 골인 추정. 공이 골대 영역에 도달한 뒤 주변 골망 움직임이 관측됐습니다. '
+                   '실제 골라인 전체 통과 여부는 미확정입니다.')
+    elif prediction['status'] == 'UNDETERMINED' and entry.get('status') == 'CANDIDATE_OBSERVED':
+        comment = '영상에서 공이 골대 영역 안으로 들어오는 모습이 관측됐습니다. 실제 골라인 통과 여부는 미확정입니다.'
     if physics.get('speed') is not None:
         comment += f" 초기 비행 속도는 약 {physics['speed']:.1f} km/h입니다."
         if physics.get('speed_basis') == 'ASSUMPTION_BASED':
